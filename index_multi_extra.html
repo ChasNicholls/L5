@@ -1,0 +1,164 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Word Finder + OCR</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@2.1.1/dist/tesseract.min.js"></script>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    input, button, select { margin: 5px 0; padding: 5px; font-size: 16px; }
+    #results li { margin-bottom: 5px; }
+  </style>
+</head>
+<body>
+  <h1>Word Finder + OCR + Required Letter</h1>
+
+  <input type="file" accept="image/*" onchange="loadImage(event)">
+  <br>
+  <img id="preview" src="" width="200" style="margin: 10px 0;">
+  <div id="rawOCR"></div>
+  <div id="rackDisplay"></div>
+
+  <input id="manualInput" placeholder="Enter 7 letters" maxlength="7">
+  <input id="extraLetter" placeholder="Extra letter(s)" maxlength="5">
+  <select id="position">
+    <option value="start">Extra letter at start</option>
+    <option value="end">Extra letter at end</option>
+    <option value="any">Extra letter anywhere</option>
+    <option value="specific">Extra letter at specific index</option>
+  </select>
+  <input id="specificIndex" type="number" min="1" max="8" placeholder="Letter pos (1–8)" style="width:130px">
+  <button onclick="generate()">Find Words</button>
+
+  <ul id="results"></ul>
+
+  <script>
+    let wordlist = [];
+
+    async function loadWordlist() {
+      try {
+        const response = await fetch('wordlist.txt');
+        const text = await response.text();
+        wordlist = text.toUpperCase().split(/\r?\n/).map(w => w.trim()).filter(w => w);
+        console.log("Wordlist loaded:", wordlist.length, "words");
+      } catch (error) {
+        alert("Failed to load wordlist: " + error);
+      }
+    }
+
+    loadWordlist();
+
+    const preview = document.getElementById('preview');
+    const rawOCR = document.getElementById('rawOCR');
+    const rackDisplay = document.getElementById('rackDisplay');
+    const resultsList = document.getElementById('results');
+
+    const loadImage = (event) => {
+      const file = event.target.files[0];
+      const reader = new FileReader();
+      reader.onload = () => {
+        preview.src = reader.result;
+        processOCR();
+      };
+      if (file) reader.readAsDataURL(file);
+    };
+
+    const processOCR = () => {
+      Tesseract.recognize(preview.src, 'eng', {
+        tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+        tessedit_pageseg_mode: Tesseract.PSM.AUTO
+      }).then(({ data: { text } }) => {
+        rawOCR.textContent = "Raw OCR: " + text;
+        let cleaned = text.toUpperCase().replace(/[^A-Z]/g, "").replace(/1/g, "I").replace(/L/g, "I");
+        const letters = cleaned.slice(0, 7);
+        rackDisplay.textContent = "Rack: " + letters;
+        document.getElementById("manualInput").value = letters;
+      }).catch(() => {
+        rawOCR.textContent = "[OCR failed]";
+        rackDisplay.textContent = "[OCR failed]";
+      });
+    };
+
+    function getScore(word) {
+      const scores = { A:1, B:3, C:3, D:2, E:1, F:4, G:2, H:4, I:1, J:8, K:5, L:1, M:3,
+                       N:1, O:1, P:3, Q:10, R:1, S:1, T:1, U:1, V:4, W:4, X:8, Y:4, Z:10 };
+      return word.split('').reduce((a, c) => a + (scores[c] || 0), 0);
+    }
+
+    function getAllValidWords(letters, extraLetter, position, specificIndex) {
+      const results = [];
+      const rack = {};
+      (letters + extraLetter).split('').forEach(c => {
+        rack[c] = (rack[c] || 0) + 1;
+      });
+
+      for (const word of wordlist) {
+        if (word.length < 2 || word.length > 8) continue;
+        if (!word.includes(extraLetter)) continue;
+
+        if (position === 'start' && word[0] !== extraLetter) continue;
+        if (position === 'end' && word[word.length - 1] !== extraLetter) continue;
+        if (position === 'specific') {
+          const index = parseInt(specificIndex, 10) - 1;
+          if (isNaN(index) || index < 0 || index >= word.length || word[index] !== extraLetter) continue;
+        }
+
+        const temp = {};
+        let valid = true;
+        for (const c of word) {
+          temp[c] = (temp[c] || 0) + 1;
+          if (!rack[c] || temp[c] > rack[c]) {
+            valid = false;
+            break;
+          }
+        }
+
+        if (valid) results.push(word);
+      }
+
+      return results;
+    }
+
+    async function generate() {
+      const letters = document.getElementById("manualInput").value.toUpperCase().replace(/[^A-Z]/g, "");
+      const extraLetter = document.getElementById("extraLetter").value.toUpperCase().replace(/[^A-Z]/g, "");
+      const position = document.getElementById("position").value;
+      const specificIndex = document.getElementById("specificIndex").value;
+
+      if (letters.length !== 7 || extraLetter.length !== 1) {
+        alert("Please enter exactly 7 letters and one extra required letter.");
+        return;
+      }
+
+      if (!wordlist || wordlist.length === 0) {
+        alert("Word list not loaded yet.");
+        return;
+      }
+
+      const validWords = getAllValidWords(letters, extraLetter, position, specificIndex);
+      const sorted = validWords.sort((a, b) => {
+        const scoreDiff = getScore(b) - getScore(a);
+        return scoreDiff !== 0 ? scoreDiff : a.localeCompare(b);
+      });
+
+      resultsList.innerHTML = "";
+      sorted.slice(0, 30).forEach(async word => {
+        const li = document.createElement("li");
+        li.textContent = `${word} (${getScore(word)} pts)`;
+
+        try {
+          const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word.toLowerCase()}`);
+          const data = await res.json();
+          const meaning = data[0]?.meanings[0]?.definitions[0]?.definition;
+          li.textContent += meaning ? ` — ${meaning}` : " — [definition not found]";
+        } catch {
+          li.textContent += " — [definition error]";
+        }
+
+        resultsList.appendChild(li);
+      });
+    }
+  </script>
+</body>
+</html>
